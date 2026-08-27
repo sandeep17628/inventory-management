@@ -2,6 +2,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel
+from datetime import datetime, timedelta
+import random
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
 
 app = FastAPI(title="Factory Inventory Management System")
@@ -80,6 +82,7 @@ class Order(BaseModel):
     actual_delivery: Optional[str] = None
     warehouse: Optional[str] = None
     category: Optional[str] = None
+    lead_time_days: Optional[int] = None
 
 class DemandForecast(BaseModel):
     id: str
@@ -89,6 +92,7 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    unit_cost: float
 
 class BacklogItem(BaseModel):
     id: str
@@ -119,6 +123,14 @@ class CreatePurchaseOrderRequest(BaseModel):
     unit_cost: float
     expected_delivery_date: str
     notes: Optional[str] = None
+
+class RestockingOrderItem(BaseModel):
+    item_sku: str
+    quantity: int
+
+class RestockingOrderRequest(BaseModel):
+    items: List[RestockingOrderItem]
+    budget: Optional[float] = None
 
 # API endpoints
 @app.get("/")
@@ -160,6 +172,56 @@ def get_order(order_id: str):
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     return order
+
+@app.post("/api/restocking/orders", response_model=Order)
+def create_restocking_order(request: RestockingOrderRequest):
+    """Submit a restocking order built from demand-forecast recommendations."""
+    if not request.items:
+        raise HTTPException(status_code=400, detail="At least one item is required")
+
+    forecast_by_sku = {f["item_sku"]: f for f in demand_forecasts}
+    order_items = []
+    total_value = 0.0
+
+    for req_item in request.items:
+        forecast = forecast_by_sku.get(req_item.item_sku)
+        if not forecast:
+            raise HTTPException(status_code=400, detail=f"Unknown item_sku: {req_item.item_sku}")
+        if req_item.quantity <= 0:
+            raise HTTPException(status_code=400, detail=f"Quantity must be positive for {req_item.item_sku}")
+
+        unit_cost = forecast["unit_cost"]
+        line_value = req_item.quantity * unit_cost
+        total_value += line_value
+
+        order_items.append({
+            "sku": forecast["item_sku"],
+            "name": forecast["item_name"],
+            "quantity": req_item.quantity,
+            "unit_price": unit_cost
+        })
+
+    lead_time_days = random.randint(7, 14)
+    now = datetime.now().replace(microsecond=0)
+    expected_delivery = now + timedelta(days=lead_time_days)
+
+    new_order = {
+        "id": str(len(orders) + 1),
+        "order_number": f"RESTOCK-2025-{len(orders) + 1:04d}",
+        "customer": "Internal Restocking Order",
+        "items": order_items,
+        "status": "Submitted",
+        "order_date": now.isoformat(),
+        "expected_delivery": expected_delivery.isoformat(),
+        "total_value": round(total_value, 2),
+        "actual_delivery": None,
+        "warehouse": None,
+        "category": None,
+        "lead_time_days": lead_time_days
+    }
+
+    orders.append(new_order)
+    return new_order
 
 @app.get("/api/demand", response_model=List[DemandForecast])
 def get_demand_forecasts():
